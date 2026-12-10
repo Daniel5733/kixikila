@@ -21,5 +21,8 @@ against: if the code and the spec disagree, one of them is wrong.
 
 ## Documents
 
+- [`kixikila.md`](kixikila.md): the Kixikila rotating savings group, the
+  protocol this project implements.
+
 - [`giftcard.md`](giftcard.md): the gift-card example protocol shipped with the
   generated project. Replace it with your own protocol's spec.
