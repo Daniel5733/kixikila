@@ -48,6 +48,8 @@ The full protocol, with every rule, transaction and invariant, is in
 
 ## Live on preprod
 
+**Web app: https://kixikila.pages.dev** (any CIP-30 wallet set to preprod).
+
 | | |
 |---|---|
 | Pool script hash | `0112a5c89c4df84606ccfa6b592cf3984a89b5c549b5b920c94855a8` |
