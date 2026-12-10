@@ -1,0 +1,19 @@
+{
+  "name": "kixikila-frontend",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@meshsdk/core": "2.0.1"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.3",
+    "vite": "^8.4.2",
+    "vite-plugin-node-polyfills": "^0.28.0"
+  }
+}

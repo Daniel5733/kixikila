@@ -1,0 +1,21 @@
+# Frontend component (Vite + MeshJS, CIP-30 wallets) — the Kixikila web app
+# Part of kixikila
+#
+# It imports the protocol bindings from ../off-chain/src (alias @kixikila), so
+# the app and the off-chain tests build the same transactions. @meshsdk/core is
+# pinned to the same version as the off-chain component. The app reads
+# public/deployment.json, written by  at the top level.
+
+_install:
+    @if [ ! -d node_modules ] || [ package.json -nt node_modules ]; then npm install --no-fund --no-audit --loglevel=error; fi
+
+# Typecheck and build the static site into dist/.
+build: _install
+    @npm run --silent build
+
+# Dev server with hot reload.
+dev: _install
+    @npx vite --host 0.0.0.0
+
+clean:
+    rm -rf dist node_modules

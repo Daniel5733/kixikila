@@ -26,19 +26,20 @@ import {
   settingsTypedScript,
 } from "@contracts-library/meshjs";
 
-import { findSettingsUtxo, type GiftCardProvider, type SettingsRef } from "./contract.js";
+import { findSettingsUtxo, type ChainClient, type SettingsRef } from "./contract.js";
 
 // Version note: @contracts-library/meshjs (package.json) ships the Settings
 // validator that the on-chain code reads through contracts-library-aiken
 // (../on-chain/aiken.toml). Bump the two together.
 //
 // The protocol's Settings instance, driven through @contracts-library/meshjs
-// (beta). It holds one value, `{ pause_protocol: Bool }`, that the gift card's
-// `redeem` validator reads. Changing it takes two transactions: `propose` writes
+// (beta). It holds one value, `{ pause_protocol: Bool }`, that the Kixikila
+// `pool` validator reads: while it is true, nobody can pay into a group (payouts
+// still work, so money already in a group can always leave). Changing it takes two transactions: `propose` writes
 // the new value as pending, and `apply` makes it current once `applyDelay` ms
 // have passed since the proposal's validity window closed. The library gives
 // each transaction as Mesh `TxBuilder` parts; this module builds them, the same
-// way ./contract.ts builds the gift-card transactions.
+// way ./kixikila.ts builds the group transactions.
 //
 // Like ./contract.ts, this module has no Node-only dependencies.
 
@@ -54,14 +55,21 @@ export const PROPOSE_TTL_MS = 180_000;
  * local clock can while the next block is pending.
  */
 export async function chainTime(fetcher: IFetcher): Promise<number> {
-  const block = await fetcher.get("blocks/latest");
-  return Number(block.time) * 1000;
+  try {
+    // Blockfrost-compatible APIs (Yaci, Demeter).
+    const block = await fetcher.get("blocks/latest");
+    if (block?.time !== undefined) return Number(block.time) * 1000;
+  } catch {
+    /* not Blockfrost-compatible: try Koios */
+  }
+  const tip = await fetcher.get("tip");
+  return Number(tip[0].block_time) * 1000;
 }
 
 /**
  * Everything needed to re-derive a Settings instance: its one-shot seed UTxO,
  * the key that may propose and apply changes, and the apply delay. Persist it
- * (see `saveDeployment` in ./node.ts); gift cards are bound to it.
+ * (see `saveDeployment` in ./node.ts); the pool is bound to it.
  */
 export type SettingsDeployment = {
   seedUtxo: { txHash: string; outputIndex: number };
@@ -97,7 +105,7 @@ export function settingsScriptFor(deployment: SettingsDeployment) {
   return settingsTypedScript(settingsParams(deployment));
 }
 
-/** The settings NFT and address the gift card's `redeem` validator reads. */
+/** The settings NFT and address the Kixikila `pool` validator reads. */
 export function settingsRefFor(
   deployment: SettingsDeployment,
   networkId: number,
@@ -180,9 +188,9 @@ function paymentKeyHash(address: string): string {
 export type SettingsInput = {
   /**
    * Reads chain state (UTxOs, protocol parameters, cost models) and submits.
-   * Give the wallet the same provider object (see `GiftCardProvider`).
+   * Give the wallet the same provider object (see `ChainClient`).
    */
-  provider: GiftCardProvider;
+  provider: ChainClient;
   /** The wallet that pays, signs, and holds the key that may change Settings. */
   wallet: TxWallet;
   /**

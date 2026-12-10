@@ -1,5 +1,5 @@
-# Off-chain component (MeshJS + contracts-library, beta) — GiftCard gated by
-# the Settings protocol's pause flag
+# Off-chain component (MeshJS + contracts-library, beta) — Kixikila groups,
+# with contributions gated by the Settings protocol's pause flag
 # Part of kixikila
 #
 # @meshsdk/core is pinned exactly in package.json, within the Mesh 2 peer
@@ -30,31 +30,43 @@ test: _install
 dev: _install
     npm run start
 
+# Your wallet (MNEMONIC): address to fund, and the key hash to give the group creator.
+wallet: _install
+    npx tsx src/cli.ts wallet
+
 # Launch the Settings instance (pause_protocol = false), owned by your wallet's
-# key, and save it to settings.json. Gift cards are bound to it. <delay> is the
+# key, and save it to settings.json. The pool is bound to it. <delay> is the
 # minimum ms between proposing a change and applying it.
 settings-init delay="0": _install
     npx tsx src/cli.ts settings-init {{delay}}
 
-# Pause the protocol: propose pause_protocol = true, then apply it.
+# Launch Settings if needed and write ../frontend/public/deployment.json.
+deploy: _install
+    npx tsx src/cli.ts deploy
+
+# Pause contributions: propose pause_protocol = true, then apply it.
 pause: _install
     npx tsx src/cli.ts pause
 
-# Unpause the protocol: propose pause_protocol = false, then apply it.
+# Allow contributions again.
 unpause: _install
     npx tsx src/cli.ts unpause
 
-# Create a gift card: mint a token and lock <lovelace> at the script address.
-# Submits to the local devnet if one is running (INDEXER_URL in ../.env), else
-# to Demeter (needs DEMETER_API_KEY). Needs MNEMONIC either way — see
-# .env.example.
-create token lovelace: _install
-    npx tsx src/cli.ts create {{token}} {{lovelace}}
+# List the open groups at the pool address.
+groups: _install
+    npx tsx src/cli.ts groups
 
-# Redeem the gift card produced by the create transaction <txhash>. Fails while
-# the protocol is paused.
-redeem txhash: _install
-    npx tsx src/cli.ts redeem {{txhash}}
+# Create a group. Members: addresses, payment key hashes or `me`, in payout order.
+create quota_ada round_minutes +members: _install
+    npx tsx src/cli.ts create {{quota_ada}} {{round_minutes}} {{members}}
+
+# Pay this round's quota into a group (your wallet must be a member).
+pay group: _install
+    npx tsx src/cli.ts pay {{group}}
+
+# Pay out the current round to its beneficiary (anyone can, once it is due).
+payout group: _install
+    npx tsx src/cli.ts payout {{group}}
 
 clean:
     @rm -rf node_modules dist

@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Kixikila · rotating savings on Cardano</title>
+    <meta
+      name="description"
+      content="A kixikila (rotating savings group) on Cardano: members pay a fixed quota each round and one member takes the pot, enforced by a smart contract instead of trust."
+    />
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='13' fill='none' stroke='%23c9a227' stroke-width='4'/><circle cx='16' cy='3' r='3' fill='%231f4fa0'/></svg>" />
+  </head>
+  <body>
+    <header class="top">
+      <div class="brand">
+        <span class="mark" aria-hidden="true"></span>
+        <div>
+          <h1>Kixikila</h1>
+          <p class="tag">Rotating savings, enforced on Cardano</p>
+        </div>
+      </div>
+      <div id="wallet" class="wallet"></div>
+    </header>
+
+    <main>
+      <div id="notice" class="notice" hidden></div>
+
+      <section class="intro">
+        <p>
+          A <strong>kixikila</strong> is how millions of people in Angola save: a group agrees on a
+          quota, everyone pays it each round, and each round one member takes the whole pot. It
+          runs on trust in the organiser. Here the pot sits in a script UTxO: members can only pay
+          into it, the pot can only go to the member whose turn it is, and a missed payment is
+          recorded on chain for everyone to see.
+        </p>
+      </section>
+
+      <section>
+        <div class="section-head">
+          <h2>Groups</h2>
+          <button id="refresh" class="ghost" type="button">Refresh</button>
+        </div>
+        <div id="groups" class="groups"><p class="muted">Loading…</p></div>
+      </section>
+
+      <section>
+        <h2>Start a group</h2>
+        <form id="create" class="card form">
+          <label>
+            Members, in payout order
+            <textarea name="members" rows="4" required placeholder="One address or payment key hash per line. Round 1 pays the first member."></textarea>
+          </label>
+          <div class="row">
+            <label>
+              Quota per round (ADA)
+              <input name="quota" type="number" min="1" step="1" value="10" required />
+            </label>
+            <label>
+              Round length
+              <select name="round">
+                <option value="600000">10 minutes (demo)</option>
+                <option value="3600000">1 hour</option>
+                <option value="86400000">1 day</option>
+                <option value="604800000">1 week</option>
+                <option value="2592000000">30 days</option>
+              </select>
+            </label>
+          </div>
+          <p class="muted small">
+            The group opens now. Creating it locks a 3 ADA reserve (the minimum a script UTxO
+            holds). Whoever submits the last payout, which closes the group, receives it as a small
+            reward for paying that transaction's fee.
+          </p>
+          <button type="submit">Create group</button>
+        </form>
+      </section>
+    </main>
+
+    <footer>
+      <p>
+        Built for the Cardano DevX Hackathon 2026 by Astralyth Lab ·
+        <a href="https://github.com/Daniel5733/kixikila">source</a>
+      </p>
+    </footer>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

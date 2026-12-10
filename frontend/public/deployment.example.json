@@ -1,0 +1,9 @@
+{
+  "network": "preprod",
+  "explorer": "https://preprod.cardanoscan.io/transaction/",
+  "settings": {
+    "policyId": "",
+    "tokenName": "",
+    "address": ""
+  }
+}
