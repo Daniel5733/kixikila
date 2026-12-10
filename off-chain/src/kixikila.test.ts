@@ -3,7 +3,9 @@ import { describe, expect, it } from "vitest";
 
 import { hasBundledBlueprint, type SettingsRef } from "./contract.js";
 import {
+  amountDue,
   beneficiary,
+  coverMissed,
   decodeGroupDatum,
   deadline,
   groupDatum,
@@ -11,6 +13,7 @@ import {
   isDue,
   Kixikila,
   nextState,
+  payouts,
   pot,
 } from "./kixikila.js";
 import { settingsRefFor } from "./settings.js";
@@ -29,12 +32,16 @@ const state: GroupState = {
   seed: SEED,
   members: [ANA, BENTO, CARLA],
   contribution: 10_000_000n,
+  deposit: 0n,
   start: 1_000_000,
   roundLength: 100_000,
   round: 0,
   paid: [],
   missed: [],
+  deposits: [],
 };
+
+const Q = 10_000_000n;
 
 function settingsRef(outputIndex: number): SettingsRef {
   return settingsRefFor(
@@ -89,9 +96,67 @@ describe("Kixikila state", () => {
       round: 2,
       paid: [ANA],
       missed: [{ member: CARLA, round: 1 }],
+      deposit: 2n * Q,
+      deposits: [
+        { member: ANA, left: Q },
+        { member: CARLA, left: 0n },
+      ],
     };
     const cbor = serializeData(groupDatum(s), "JSON");
     expect(decodeGroupDatum(cbor)).toEqual(s);
+  });
+
+  it("asks for the deposit with the first contribution only", () => {
+    const s = { ...state, deposit: Q, deposits: [{ member: ANA, left: Q }] };
+    expect(amountDue(s, ANA)).toBe(Q);
+    expect(amountDue(s, BENTO)).toBe(2n * Q);
+  });
+
+  it("covers a missed payment from the deposit and adds it to the pot", () => {
+    const s = {
+      ...state,
+      deposit: Q,
+      paid: [BENTO, ANA],
+      deposits: [
+        { member: CARLA, left: Q },
+        { member: BENTO, left: Q },
+        { member: ANA, left: Q },
+      ],
+    };
+    expect(coverMissed(s)).toEqual({
+      covered: Q,
+      deposits: [
+        { member: CARLA, left: 0n },
+        { member: BENTO, left: Q },
+        { member: ANA, left: Q },
+      ],
+    });
+    expect(pot(s)).toBe(3n * Q);
+    expect(payouts(s)).toEqual([{ member: ANA, lovelace: 3n * Q }]);
+    // Once the deposit is used up, the miss is only recorded.
+    const n = nextState(s);
+    expect(n.deposits[0]).toEqual({ member: CARLA, left: 0n });
+    expect(pot({ ...n, paid: [ANA, BENTO] })).toBe(2n * Q);
+  });
+
+  it("returns every deposit left when the group closes", () => {
+    const s = {
+      ...state,
+      deposit: Q,
+      round: 2,
+      paid: [CARLA, ANA],
+      deposits: [
+        { member: CARLA, left: Q },
+        { member: BENTO, left: 2n * Q },
+        { member: ANA, left: Q },
+      ],
+    };
+    // Carla: 2 paid + 1 covered by Bento + her own deposit.
+    expect(payouts(s)).toEqual([
+      { member: CARLA, lovelace: 4n * Q },
+      { member: BENTO, lovelace: Q },
+      { member: ANA, lovelace: Q },
+    ]);
   });
 
   it("rejects data that is not a group datum", () => {

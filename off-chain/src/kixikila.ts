@@ -40,6 +40,9 @@ import { bundledBlueprint } from "./blueprint.generated.js";
 /** Asset name of the group token, in hex ("kixikila"). */
 export const GROUP_TOKEN_HEX = stringToHex("kixikila");
 
+/** The smallest contribution the validator accepts (lovelace). */
+export const MIN_CONTRIBUTION = 2_000_000n;
+
 /** A UTxO reference. */
 export type OutRef = { txHash: string; outputIndex: number };
 
@@ -51,6 +54,8 @@ export type GroupState = {
   members: string[];
   /** Lovelace per member per round. */
   contribution: bigint;
+  /** Lovelace each member locks with their first contribution (whole contributions). */
+  deposit: bigint;
   /** POSIX ms when round 0 opens. */
   start: number;
   /** Round length in ms. */
@@ -60,6 +65,8 @@ export type GroupState = {
   paid: string[];
   /** Missed payments, most recent first. */
   missed: { member: string; round: number }[];
+  /** Deposit left per member who has paid at least once, most recent first. */
+  deposits: { member: string; left: bigint }[];
 };
 
 /** A live group: its state and the UTxO that holds it. */
@@ -70,9 +77,54 @@ export function deadline(state: GroupState): number {
   return state.start + (state.round + 1) * state.roundLength;
 }
 
-/** Lovelace paid in during the current round. */
+/**
+ * Take one contribution from the deposit of every member who did not pay this
+ * round (or what is left, if less). Mirrors the validator's `cover_missed`.
+ */
+export function coverMissed(state: GroupState): {
+  deposits: GroupState["deposits"];
+  covered: bigint;
+} {
+  let covered = 0n;
+  const deposits = state.deposits.map(({ member, left }) => {
+    if (left === 0n || state.paid.includes(member)) return { member, left };
+    const cover = left < state.contribution ? left : state.contribution;
+    covered += cover;
+    return { member, left: left - cover };
+  });
+  return { deposits, covered };
+}
+
+/** The pot of the current round: what was paid in, plus missed payments covered by deposits. */
 export function pot(state: GroupState): bigint {
-  return state.contribution * BigInt(state.paid.length);
+  return state.contribution * BigInt(state.paid.length) + coverMissed(state).covered;
+}
+
+/** Lovelace a member must pay now: the contribution, plus the deposit the first time. */
+export function amountDue(state: GroupState, member: string): bigint {
+  const first = !state.deposits.some((d) => d.member === member);
+  return state.contribution + (first ? state.deposit : 0n);
+}
+
+/**
+ * Who gets what when the current round is paid out. In the last round this
+ * includes every deposit left, returned to its member.
+ */
+export function payouts(state: GroupState): { member: string; lovelace: bigint }[] {
+  const to = beneficiary(state);
+  const last = state.round + 1 >= state.members.length;
+  if (!last) {
+    const amount = pot(state);
+    return amount > 0n ? [{ member: to, lovelace: amount }] : [];
+  }
+  const { deposits } = coverMissed(state);
+  const own = deposits.find((d) => d.member === to)?.left ?? 0n;
+  const result: { member: string; lovelace: bigint }[] = [];
+  if (pot(state) + own > 0n) result.push({ member: to, lovelace: pot(state) + own });
+  for (const d of deposits) {
+    if (d.left > 0n && d.member !== to) result.push({ member: d.member, lovelace: d.left });
+  }
+  return result;
 }
 
 /** Who receives the pot of the current round. */
@@ -95,6 +147,7 @@ export function nextState(state: GroupState): GroupState {
     round: state.round + 1,
     paid: [],
     missed: [...missedNow, ...state.missed],
+    deposits: coverMissed(state).deposits,
   };
 }
 
@@ -105,11 +158,13 @@ export function groupDatum(state: GroupState) {
     outputReference(state.seed.txHash, state.seed.outputIndex),
     list(state.members.map((m) => byteString(m))),
     integer(state.contribution),
+    integer(state.deposit),
     integer(state.start),
     integer(state.roundLength),
     integer(state.round),
     list(state.paid.map((m) => byteString(m))),
     assocMap(state.missed.map((x) => [byteString(x.member), integer(x.round)])),
+    assocMap(state.deposits.map((x) => [byteString(x.member), integer(x.left)])),
   ]);
 }
 
@@ -134,18 +189,20 @@ export function decodeGroupDatum(cbor: string): GroupState {
     if (x?.int === undefined) throw new Error("Not a GroupDatum");
     return BigInt(x.int);
   };
-  if (Number(d.constructor) !== 0 || f.length !== 9) throw new Error("Not a GroupDatum");
+  if (Number(d.constructor) !== 0 || f.length !== 11) throw new Error("Not a GroupDatum");
   const seed = f[1]?.fields ?? [];
   return {
     groupId: bytes(f[0]),
     seed: { txHash: bytes(seed[0]), outputIndex: Number(int(seed[1])) },
     members: (f[2]?.list ?? []).map(bytes),
     contribution: int(f[3]),
-    start: Number(int(f[4])),
-    roundLength: Number(int(f[5])),
-    round: Number(int(f[6])),
-    paid: (f[7]?.list ?? []).map(bytes),
-    missed: (f[8]?.map ?? []).map((e) => ({ member: bytes(e.k), round: Number(int(e.v)) })),
+    deposit: int(f[4]),
+    start: Number(int(f[5])),
+    roundLength: Number(int(f[6])),
+    round: Number(int(f[7])),
+    paid: (f[8]?.list ?? []).map(bytes),
+    missed: (f[9]?.map ?? []).map((e) => ({ member: bytes(e.k), round: Number(int(e.v)) })),
+    deposits: (f[10]?.map ?? []).map((e) => ({ member: bytes(e.k), left: int(e.v) })),
   };
 }
 
@@ -172,7 +229,10 @@ export type KixikilaInput = {
 export type NewGroup = {
   /** Payment key hashes in payout order (at least two, no duplicates). */
   members: string[];
+  /** Lovelace per member per round, at least MIN_CONTRIBUTION. */
   contribution: bigint;
+  /** Deposit per member, a whole number of contributions. Default 0 (no deposit). */
+  deposit?: bigint;
   start: number;
   roundLength: number;
   /** Lovelace kept in the group UTxO (min-ADA reserve). Default 3 ADA. */
@@ -253,17 +313,26 @@ export class Kixikila {
     const seedUtxo = utxos[0];
     if (!seedUtxo) throw new Error("No UTxOs found in wallet");
     const seed = { txHash: seedUtxo.txHash, outputIndex: seedUtxo.outputIndex };
+    const deposit = group.deposit ?? 0n;
+    if (group.contribution < MIN_CONTRIBUTION) {
+      throw new Error(`The contribution must be at least ${MIN_CONTRIBUTION} lovelace`);
+    }
+    if (deposit < 0n || deposit % group.contribution !== 0n) {
+      throw new Error("The deposit must be a whole number of contributions");
+    }
     const { script, policyId } = this.groupPolicy(seed);
     const state: GroupState = {
       groupId: policyId,
       seed,
       members: group.members,
       contribution: group.contribution,
+      deposit,
       start: group.start,
       roundLength: group.roundLength,
       round: 0,
       paid: [],
       missed: [],
+      deposits: [],
     };
     const built = await this.builder.build(
       [
@@ -290,8 +359,14 @@ export class Kixikila {
     const settingsUtxo = await findSettingsUtxo(this.input.provider, this.input.settings);
     if (!settingsUtxo) throw new Error("Settings UTxO not found: run `just settings-init`.");
     const { state, utxo } = group;
-    const next: GroupState = { ...state, paid: [member, ...state.paid] };
-    const lovelace = BigInt(lovelaceOf(utxo)) + state.contribution;
+    // The first contribution also locks the member's deposit.
+    const first = !state.deposits.some((d) => d.member === member);
+    const next: GroupState = {
+      ...state,
+      paid: [member, ...state.paid],
+      deposits: first ? [{ member, left: state.deposit }, ...state.deposits] : state.deposits,
+    };
+    const lovelace = BigInt(lovelaceOf(utxo)) + amountDue(state, member);
     return this.builder.build(
       [
         spend.plutus({
@@ -317,9 +392,15 @@ export class Kixikila {
 
   /**
    * Pay out the current round to its beneficiary. Anyone can submit it once the
-   * round is due. The last round also burns the group token and closes the group.
+   * round is due. The last round also returns every deposit left, burns the
+   * group token and closes the group. `addressOf` gives the address to pay for
+   * a member's payment key hash.
    */
-  async payout(group: Group, beneficiaryAddress: string, now: number): Promise<BuiltTx> {
+  async payout(
+    group: Group,
+    now: number,
+    addressOf: (keyHash: string) => string,
+  ): Promise<BuiltTx> {
     const { state, utxo } = group;
     if (!isDue(state, now)) throw new Error("The round is not due yet");
     const amount = pot(state);
@@ -331,9 +412,9 @@ export class Kixikila {
         redeemer: { data: { type: "JSON", content: conStr1([]) } },
         label: "group",
       }),
-      ...(amount > 0n
-        ? [output({ address: beneficiaryAddress, value: { lovelace: amount }, label: "pot" })]
-        : []),
+      ...payouts(state).map((p) =>
+        output({ address: addressOf(p.member), value: { lovelace: p.lovelace } }),
+      ),
       ...(state.paid.length === state.members.length
         ? []
         : [validity({ from: deadline(state) })]),

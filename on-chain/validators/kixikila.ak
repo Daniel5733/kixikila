@@ -1,5 +1,6 @@
 use aiken/collection/dict
 use aiken/collection/list
+use aiken/collection/pairs
 use aiken/crypto.{ScriptHash, VerificationKeyHash}
 use aiken/interval
 use cardano/address.{Address, Script, VerificationKey}
@@ -13,7 +14,7 @@ use helpers.{
 }
 use kixikila/types.{
   Close, Contribute, Create, GroupAction, GroupDatum, Payout, PoolAction,
-  deadline, group_token_name,
+  deadline, group_token_name, min_contribution,
 }
 use protocol_settings
 
@@ -45,9 +46,9 @@ validator group(seed: OutputReference, pool_hash: ScriptHash) {
         expect only_group_token(out.value, policy_id)
         expect InlineDatum(raw) = out.datum
         expect datum: GroupDatum = raw
-        datum.group_id == policy_id && datum.seed == seed && datum.round == 0 && datum.paid == [] && datum.missed == [] && list.length(
+        datum.group_id == policy_id && datum.seed == seed && datum.round == 0 && datum.paid == [] && datum.missed == [] && datum.deposits == [] && list.length(
           datum.members,
-        ) >= 2 && list.unique(datum.members) == datum.members && datum.contribution > 0 && datum.round_length > 0
+        ) >= 2 && list.unique(datum.members) == datum.members && datum.contribution >= min_contribution && datum.deposit >= 0 && datum.deposit % datum.contribution == 0 && datum.round_length > 0
       }
       Close -> amount == -1
     }
@@ -92,12 +93,22 @@ validator pool(settings_policy: PolicyId, settings_token_name: AssetName) {
         expect list.has(tx.extra_signatories, member)
         // Paid inside the round.
         expect interval.is_entirely_before(tx.validity_range, deadline(datum))
-        let next = GroupDatum { ..datum, paid: [member, ..datum.paid] }
+        // The first contribution also locks the member's deposit.
+        let (deposit, deposits) = if pairs.has_key(datum.deposits, member) {
+          (0, datum.deposits)
+        } else {
+          (datum.deposit, [Pair(member, datum.deposit), ..datum.deposits])
+        }
+        let next = GroupDatum {
+          ..datum,
+          paid: [member, ..datum.paid],
+          deposits,
+        }
         continues(
           tx,
           own_address,
           datum.group_id,
-          in_lovelace + datum.contribution,
+          in_lovelace + datum.contribution + deposit,
           next,
         )
       }
@@ -111,8 +122,10 @@ validator pool(settings_policy: PolicyId, settings_token_name: AssetName) {
             deadline(datum) - 1,
           )
         expect Some(beneficiary) = list.at(datum.members, datum.round)
-        let pot = datum.contribution * n_paid
-        expect pot == 0 || paid_to(tx.outputs, beneficiary, pot)
+        // A member who did not pay has one contribution taken from their
+        // deposit, if any is left, and it goes into this round's pot.
+        let (deposits, covered) = cover_missed(datum)
+        let pot = datum.contribution * n_paid + covered
         let missed = list.foldr(
           datum.members,
           datum.missed,
@@ -125,15 +138,30 @@ validator pool(settings_policy: PolicyId, settings_token_name: AssetName) {
           },
         )
         if datum.round + 1 < n {
+          expect pot == 0 || paid_to(tx.outputs, beneficiary, pot)
           let next = GroupDatum {
             ..datum,
             round: datum.round + 1,
             paid: [],
             missed,
+            deposits,
           }
           continues(tx, own_address, datum.group_id, in_lovelace - pot, next)
         } else {
-          // Last round: burn the token and leave nothing at the pool.
+          // Last round: the pot to the beneficiary, every deposit left back
+          // to its member, the token burned and nothing left at the pool.
+          let own_left = pairs.get_first(deposits, beneficiary)
+            |> option_or_zero
+          let owed = pot + own_left
+          expect owed == 0 || paid_to(tx.outputs, beneficiary, owed)
+          expect
+            list.all(
+              deposits,
+              fn(p) {
+                let Pair(m, left) = p
+                left == 0 || m == beneficiary || paid_to(tx.outputs, m, left)
+              },
+            )
           expect
             assets.quantity_of(tx.mint, datum.group_id, group_token_name) == -1
           !list.any(tx.outputs, fn(o) { o.address == own_address })
@@ -172,6 +200,37 @@ fn continues(
   only_group_token(out.value, group_id) && assets.lovelace_of(out.value) == lovelace && out.datum == InlineDatum(
     next_data,
   )
+}
+
+/// Takes one contribution from the deposit of every member who did not pay in
+/// this round (as much as is left, if less). Returns the deposits left, in the
+/// same order, and the total taken.
+fn cover_missed(datum: GroupDatum) -> (Pairs<VerificationKeyHash, Int>, Int) {
+  list.foldr(
+    datum.deposits,
+    ([], 0),
+    fn(p, acc) {
+      let Pair(m, left) = p
+      let (rest, taken) = acc
+      if left == 0 || list.has(datum.paid, m) {
+        ([p, ..rest], taken)
+      } else {
+        let cover = if left < datum.contribution {
+          left
+        } else {
+          datum.contribution
+        }
+        ([Pair(m, left - cover), ..rest], taken + cover)
+      }
+    },
+  )
+}
+
+fn option_or_zero(o: Option<Int>) -> Int {
+  when o is {
+    Some(x) -> x
+    None -> 0
+  }
 }
 
 /// Some output pays at least `amount` lovelace to `who`'s payment key.
@@ -214,12 +273,31 @@ fn datum0() -> GroupDatum {
     seed: mock_output_reference(0),
     members: [ana, bento, carla],
     contribution: quota,
+    deposit: 0,
     start: 1_000_000,
     round_length: 100_000,
     round: 0,
     paid: [],
     missed: [],
+    deposits: [],
   }
+}
+
+/// The same group with a deposit of one contribution per member.
+fn datum0_deposit() -> GroupDatum {
+  GroupDatum { ..datum0(), deposit: quota }
+}
+
+/// Lovelace the group UTxO holds in state `d`.
+fn held(d: GroupDatum) -> Int {
+  reserve + quota * list.length(d.paid) + list.foldr(
+    d.deposits,
+    0,
+    fn(p, acc) {
+      let Pair(_, left) = p
+      left + acc
+    },
+  )
 }
 
 fn pool_address() -> Address {
@@ -270,14 +348,19 @@ fn run_pool(datum: GroupDatum, action: PoolAction, tx: Transaction) -> Bool {
 
 /// A contribution by `member` to a group in state `d`, inside round 0.
 fn contribute_tx(d: GroupDatum, member: VerificationKeyHash) -> Transaction {
-  let in_lovelace = reserve + quota * list.length(d.paid)
+  let in_lovelace = held(d)
+  let (deposit, deposits) = if pairs.has_key(d.deposits, member) {
+    (0, d.deposits)
+  } else {
+    (d.deposit, [Pair(member, d.deposit), ..d.deposits])
+  }
   Transaction {
     ..placeholder,
     inputs: [pool_input(in_lovelace, d)],
     outputs: [
       group_output(
-        in_lovelace + quota,
-        GroupDatum { ..d, paid: [member, ..d.paid] },
+        in_lovelace + quota + deposit,
+        GroupDatum { ..d, paid: [member, ..d.paid], deposits },
       ),
     ],
     extra_signatories: [member],
@@ -470,7 +553,7 @@ test contribute_fails_paying_less() fail {
       outputs: [
         group_output(
           reserve + quota - 1,
-          GroupDatum { ..datum0(), paid: [ana] },
+          GroupDatum { ..datum0(), paid: [ana], deposits: [Pair(ana, 0)] },
         ),
       ],
     },
@@ -488,7 +571,11 @@ test contribute_fails_with_forged_datum() fail {
       outputs: [
         group_output(
           reserve + quota,
-          GroupDatum { ..datum0(), paid: [ana, bento] },
+          GroupDatum {
+            ..datum0(),
+            paid: [ana, bento],
+            deposits: [Pair(ana, 0)],
+          },
         ),
       ],
     },
@@ -533,7 +620,7 @@ fn payout_tx(
 ) -> Transaction {
   Transaction {
     ..placeholder,
-    inputs: [pool_input(reserve + quota * list.length(d.paid), d)],
+    inputs: [pool_input(held(d), d)],
     outputs,
     validity_range: range,
   }
@@ -721,5 +808,266 @@ test payout_works_while_paused() {
       interval.everything,
     )
       |> with_settings(True),
+  )
+}
+
+// ---- deposits ----
+
+test create_fails_with_a_deposit_not_in_whole_contributions() fail {
+  run_create(
+    create_tx(
+      group_output(reserve, GroupDatum { ..datum0(), deposit: quota + 1 }),
+    ),
+  )
+}
+
+test create_fails_with_a_negative_deposit() fail {
+  run_create(
+    create_tx(group_output(reserve, GroupDatum { ..datum0(), deposit: -quota })),
+  )
+}
+
+test create_fails_with_a_tiny_contribution() fail {
+  run_create(
+    create_tx(
+      group_output(
+        reserve,
+        GroupDatum { ..datum0(), contribution: 1_000_000, deposit: 0 },
+      ),
+    ),
+  )
+}
+
+test create_fails_with_deposits_already_held() fail {
+  run_create(
+    create_tx(
+      group_output(
+        reserve,
+        GroupDatum { ..datum0_deposit(), deposits: [Pair(ana, quota)] },
+      ),
+    ),
+  )
+}
+
+test create_with_deposit_ok() {
+  run_create(create_tx(group_output(reserve, datum0_deposit())))
+}
+
+test first_contribution_locks_the_deposit() {
+  run_pool(
+    datum0_deposit(),
+    Contribute(ana),
+    contribute_tx(datum0_deposit(), ana),
+  )
+}
+
+test first_contribution_fails_without_the_deposit() fail {
+  let d = datum0_deposit()
+  run_pool(
+    d,
+    Contribute(ana),
+    Transaction {
+      ..contribute_tx(d, ana),
+      outputs: [
+        group_output(
+          reserve + quota,
+          GroupDatum { ..d, paid: [ana], deposits: [Pair(ana, quota)] },
+        ),
+      ],
+    },
+  )
+}
+
+test first_contribution_fails_recording_a_smaller_deposit() fail {
+  let d = datum0_deposit()
+  run_pool(
+    d,
+    Contribute(ana),
+    Transaction {
+      ..contribute_tx(d, ana),
+      outputs: [
+        group_output(
+          reserve + 2 * quota,
+          GroupDatum { ..d, paid: [ana], deposits: [Pair(ana, 0)] },
+        ),
+      ],
+    },
+  )
+}
+
+test later_contribution_pays_only_the_quota() {
+  let d = GroupDatum {
+    ..datum0_deposit(),
+    round: 1,
+    start: 900_000,
+    deposits: [Pair(carla, quota), Pair(bento, quota), Pair(ana, quota)],
+  }
+  run_pool(d, Contribute(ana), contribute_tx(d, ana))
+}
+
+test later_contribution_fails_taking_another_deposit() fail {
+  let d = GroupDatum {
+    ..datum0_deposit(),
+    round: 1,
+    start: 900_000,
+    deposits: [Pair(ana, quota)],
+  }
+  run_pool(
+    d,
+    Contribute(ana),
+    Transaction {
+      ..contribute_tx(d, ana),
+      outputs: [
+        group_output(
+          held(d) + 2 * quota,
+          GroupDatum {
+            ..d,
+            paid: [ana],
+            deposits: [Pair(ana, quota), Pair(ana, quota)],
+          },
+        ),
+      ],
+    },
+  )
+}
+
+/// Round 0 with deposits locked by everyone, and Carla not paying.
+fn carla_misses() -> GroupDatum {
+  GroupDatum {
+    ..datum0_deposit(),
+    paid: [bento, ana],
+    deposits: [Pair(carla, quota), Pair(bento, quota), Pair(ana, quota)],
+  }
+}
+
+test payout_covers_a_missed_payment_from_the_deposit() {
+  let d = carla_misses()
+  let next = GroupDatum {
+    ..d,
+    round: 1,
+    paid: [],
+    missed: [Pair(carla, 0)],
+    deposits: [Pair(carla, 0), Pair(bento, quota), Pair(ana, quota)],
+  }
+  run_pool(
+    d,
+    Payout,
+    payout_tx(
+      d,
+      [pay(ana, 3 * quota), group_output(held(next), next)],
+      interval.after(1_100_000),
+    ),
+  )
+}
+
+test payout_fails_keeping_the_covered_payment() fail {
+  let d = carla_misses()
+  let next = GroupDatum {
+    ..d,
+    round: 1,
+    paid: [],
+    missed: [Pair(carla, 0)],
+    deposits: [Pair(carla, 0), Pair(bento, quota), Pair(ana, quota)],
+  }
+  run_pool(
+    d,
+    Payout,
+    payout_tx(
+      d,
+      [pay(ana, 2 * quota), group_output(held(next) + quota, next)],
+      interval.after(1_100_000),
+    ),
+  )
+}
+
+test payout_fails_leaving_the_deposit_untouched() fail {
+  let d = carla_misses()
+  let next = GroupDatum { ..d, round: 1, paid: [], missed: [Pair(carla, 0)] }
+  run_pool(
+    d,
+    Payout,
+    payout_tx(
+      d,
+      [pay(ana, 2 * quota), group_output(held(next), next)],
+      interval.after(1_100_000),
+    ),
+  )
+}
+
+test payout_with_the_deposit_used_up_pays_what_was_paid() {
+  let d = GroupDatum {
+    ..carla_misses(),
+    deposits: [Pair(carla, 0), Pair(bento, quota), Pair(ana, quota)],
+  }
+  let next = GroupDatum { ..d, round: 1, paid: [], missed: [Pair(carla, 0)] }
+  run_pool(
+    d,
+    Payout,
+    payout_tx(
+      d,
+      [pay(ana, 2 * quota), group_output(held(next), next)],
+      interval.after(1_100_000),
+    ),
+  )
+}
+
+/// Last round: Carla receives; Bento does not pay and has a deposit left.
+fn last_with_deposits() -> GroupDatum {
+  GroupDatum {
+    ..datum0_deposit(),
+    round: 2,
+    start: 800_000,
+    paid: [carla, ana],
+    deposits: [Pair(carla, quota), Pair(bento, 2 * quota), Pair(ana, quota)],
+  }
+}
+
+test last_payout_refunds_the_deposits_left() {
+  let d = last_with_deposits()
+  // Carla: 2 paid + 1 covered by Bento, plus her own deposit back.
+  run_pool(
+    d,
+    Payout,
+    Transaction {
+      ..payout_tx(
+        d,
+        [pay(carla, 4 * quota), pay(bento, quota), pay(ana, quota)],
+        interval.after(1_100_000),
+      ),
+      mint: assets.from_asset(group_id, group_token_name, -1),
+    },
+  )
+}
+
+test last_payout_fails_keeping_a_deposit() fail {
+  let d = last_with_deposits()
+  run_pool(
+    d,
+    Payout,
+    Transaction {
+      ..payout_tx(
+        d,
+        [pay(carla, 4 * quota), pay(bento, quota)],
+        interval.after(1_100_000),
+      ),
+      mint: assets.from_asset(group_id, group_token_name, -1),
+    },
+  )
+}
+
+test last_payout_fails_refunding_the_defaulter_in_full() fail {
+  let d = last_with_deposits()
+  // Carla only gets her own pot; Bento gets his whole deposit back.
+  run_pool(
+    d,
+    Payout,
+    Transaction {
+      ..payout_tx(
+        d,
+        [pay(carla, 3 * quota), pay(bento, 2 * quota), pay(ana, quota)],
+        interval.after(1_100_000),
+      ),
+      mint: assets.from_asset(group_id, group_token_name, -1),
+    },
   )
 }

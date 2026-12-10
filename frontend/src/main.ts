@@ -9,6 +9,7 @@ import {
 } from "@meshsdk/core";
 
 import {
+  amountDue,
   beneficiary,
   deadline,
   type Group,
@@ -202,15 +203,22 @@ function groupCard(g: Group, now: number): string {
           ? `<span class="pill bad">missed</span>`
           : `<span class="pill">due</span>`;
       const misses = s.missed.filter((x) => x.member === m).length;
+      const held = s.deposits.find((d) => d.member === m);
+      const deposit =
+        s.deposit > 0n && held
+          ? `<span class="miss" title="Deposit left: it covers missed payments and comes back at the end">${ada(held.left)} ADA deposit</span>`
+          : "";
       return `<li><span class="n">${i + 1}</span><code>${who(m)}</code>${status}${paid}${
         misses ? `<span class="miss" title="Rounds missed so far">${misses} missed</span>` : ""
-      }</li>`;
+      }${deposit}</li>`;
     })
     .join("");
 
   const actions: string[] = [];
   if (iAmMember && !iPaid && now < end) {
-    actions.push(`<button data-act="pay" data-id="${s.groupId}">Pay ${ada(s.contribution)} ADA</button>`);
+    const amount = amountDue(s, me!.keyHash);
+    const label = amount > s.contribution ? `Pay ${ada(amount)} ADA (quota + deposit)` : `Pay ${ada(amount)} ADA`;
+    actions.push(`<button data-act="pay" data-id="${s.groupId}">${label}</button>`);
   }
   if (me && due) {
     const last = s.round + 1 >= s.members.length;
@@ -224,7 +232,9 @@ function groupCard(g: Group, now: number): string {
       <header>
         <div>
           <h3>Round ${s.round + 1} of ${s.members.length}</h3>
-          <p class="muted small">Group <code>${short(s.groupId)}</code> · ${ada(s.contribution)} ADA per round</p>
+          <p class="muted small">Group <code>${short(s.groupId)}</code> · ${ada(s.contribution)} ADA per round${
+            s.deposit > 0n ? ` · ${ada(s.deposit)} ADA deposit` : ""
+          }</p>
         </div>
         <div class="pot">
           <span class="big">${ada(pot(s))}</span><span class="muted small"> ADA in the pot</span>
@@ -263,7 +273,7 @@ async function renderGroups() {
     b.onclick = () =>
       b.dataset.act === "pay"
         ? run("Pay quota", () => client().contribute(g, me!.keyHash))
-        : run("Pay out", () => client().payout(g, addressOf(beneficiary(g.state)), Date.now()));
+        : run("Pay out", () => client().payout(g, Date.now(), addressOf));
   });
 }
 
@@ -289,11 +299,13 @@ createForm.onsubmit = (ev) => {
     return;
   }
   const quota = BigInt(Math.round(Number(data.get("quota")))) * ADA;
+  const deposit = BigInt(Math.round(Number(data.get("deposit")))) * quota;
   const roundLength = Number(data.get("round"));
   void run("Create group", async () => {
     const { built } = await client().create({
       members,
       contribution: quota,
+      deposit,
       // Whole seconds, like slots; a little in the past so round 1 is open at once.
       start: Math.floor(Date.now() / 1000) * 1000 - 60_000,
       roundLength,

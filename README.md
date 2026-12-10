@@ -10,8 +10,10 @@ taking the pot breaks it for everyone else.
 
 Kixikila keeps the group's cash in one script UTxO. Members can only pay in,
 only during the round; the pot can only go to the member whose turn it is; and
-every missed payment is written on chain for the whole group to see. Anyone can
-trigger a payout once it is due, so no organiser is needed.
+every missed payment is written on chain for the whole group to see. Each
+member also locks a **deposit**: when they miss a round, it pays their quota
+for them, so whoever's turn it is still gets the full pot. Anyone can trigger
+a payout once it is due, so no organiser is needed.
 
 Built for the Cardano DevX Hackathon 2026 by Astralyth Lab, with
 [cardano-init](https://github.com/input-output-hk/cardano-init) (Aiken +
@@ -31,17 +33,21 @@ founder ──► [group UTxO: token + reserve + datum] ──► beneficiary of
   group token (`group` minting policy, parameterised by a seed UTxO). The token
   is the group's identity, so a fake UTxO at the same address is ignored.
 - **The datum is the ledger of the group**: members in payout order, quota,
-  start, round length, current round, who paid this round, and every missed
-  `(member, round)`.
+  deposit, start, round length, current round, who paid this round, every
+  missed `(member, round)` and each member's deposit left.
 - **Contribute**: signed by a member who has not paid this round, valid only
   entirely before the round's deadline, and the group UTxO must grow by exactly
-  the quota with the member added to `paid`. Refused while the protocol is
-  paused (Settings `pause_protocol`).
-- **Payout**: allowed once everyone paid or the deadline passed. The pot
-  (`quota × paid`) must go to `members[round]`; members who did not pay are
-  appended to `missed`; the next round starts. In the last round the token is
-  burned and the group closes. Payouts ignore the pause, so funds can never be
-  trapped.
+  the quota (plus the deposit, on the member's first payment). Refused while
+  the protocol is paused (Settings `pause_protocol`).
+- **Payout**: allowed once everyone paid or the deadline passed. Every member
+  who did not pay has one quota taken from their deposit; the pot
+  (`quota × paid` + what was taken) must go to `members[round]`; the misses are
+  appended to `missed`; the next round starts. In the last round every deposit
+  left goes back to its member, the token is burned and the group closes.
+  Payouts ignore the pause, so funds can never be trapped.
+- **How big a deposit?** The founder picks it in whole quotas. With
+  `members − 1` quotas the group is fully collateralised: even a member who
+  takes the pot in round 1 and never pays again cannot leave anyone short.
 
 The full protocol, with every rule, transaction and invariant, is in
 [`spec/kixikila.md`](spec/kixikila.md).
@@ -84,10 +90,12 @@ just frontend   # the web app on http://localhost:5173 (reads frontend/public/de
 ```
 
 `just test` starts a throwaway Yaci devnet and runs a whole three-member group
-through it ([`kixikila.integration.test.ts`](off-chain/src/kixikila.integration.test.ts)):
-everyone pays round 1 and the pot is paid early; one member skips round 2, a
-late payment is refused, and the payout after the deadline records the miss;
-round 3 closes the group and burns the token.
+with a one-quota deposit through it
+([`kixikila.integration.test.ts`](off-chain/src/kixikila.integration.test.ts)):
+everyone pays round 1 (with the deposit) and the pot is paid early; one member
+skips round 2, a late payment is refused, and after the deadline her deposit
+covers her quota so the beneficiary still gets the full pot; round 3 returns
+the deposits left, closes the group and burns the token.
 
 ### Command line
 
@@ -96,7 +104,7 @@ From `off-chain/` (network from `../.env`, wallet from `MNEMONIC` in `.env.local
 ```bash
 just wallet                                # your address and payment key hash
 just deploy                                # launch Settings if needed, write the frontend config
-just create 10 1440 me <member2> <member3> # quota in ADA, round in minutes, members in payout order
+just create 10 2 1440 me <member2> <member3> # quota in ADA, deposit in quotas, round in minutes, members
 just groups                                # open groups and who paid
 just pay <groupId>
 just payout <groupId>                      # anyone, once the round is due
@@ -117,7 +125,7 @@ Function; the Vite proxy in development), because Koios does not send
 ## Repository
 
 ```
-on-chain/    Aiken: validators/kixikila.ak (group mint, pool spend) + 37 tests
+on-chain/    Aiken: validators/kixikila.ak (group mint, pool spend) + 54 tests
 off-chain/   MeshJS: src/kixikila.ts (builders, datum codec, genuine-group check), CLI, tests
 frontend/    Vite + CIP-30 wallets, imports the same off-chain builders
 devnet/      Yaci DevKit lifecycle for the end-to-end test
@@ -126,9 +134,9 @@ spec/        kixikila.md: the protocol, in prose
 
 ## Limitations (v1)
 
-- **No collateral.** A member who took the pot early can stop paying; the
-  validator records every miss on chain but cannot recover the money. A
-  deposit or a stake that late payers forfeit is the natural next step.
+- **The deposit only goes as far as it goes.** Below `members − 1` quotas, a
+  member who stops paying after taking the pot leaves later rounds short once
+  their deposit runs out (the misses are still recorded on chain).
 - Fixed membership and payout order, lovelace only, fixed round schedule.
 - The 3 ADA reserve goes to whoever submits the closing payout (a small reward
   for paying that fee).

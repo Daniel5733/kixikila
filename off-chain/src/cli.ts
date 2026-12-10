@@ -4,7 +4,7 @@ import { dirname } from "node:path";
 import { deserializeAddress, pubKeyAddress, serializeAddressObj } from "@meshsdk/core";
 
 import { hasBundledBlueprint } from "./contract.js";
-import { beneficiary, deadline, type Group, isDue, pot } from "./kixikila.js";
+import { amountDue, beneficiary, deadline, type Group, isDue, pot } from "./kixikila.js";
 import {
   createKixikilaFromEnv,
   createWalletFromEnv,
@@ -64,10 +64,15 @@ function describe(g: Group, now: number): string {
   const lines = [
     `group ${s.groupId}`,
     `  round ${s.round + 1} of ${s.members.length}, ${ada(s.contribution)} each, pot ${ada(pot(s))}`,
+    `  deposit ${ada(s.deposit)} per member`,
     `  deadline ${new Date(deadline(s)).toISOString()}${isDue(s, now) ? " (due)" : ""}`,
     `  beneficiary ${beneficiary(s)}`,
     ...s.members.map(
       (m, i) => `  ${i + 1}. ${m} ${s.paid.includes(m) ? "paid" : "-"}${
+        s.deposits.some((d) => d.member === m)
+          ? `, deposit left ${ada(s.deposits.find((d) => d.member === m)!.left)}`
+          : ""
+      }${
         s.missed.some((x) => x.member === m)
           ? ` (missed rounds ${s.missed.filter((x) => x.member === m).map((x) => x.round + 1).join(", ")})`
           : ""
@@ -203,7 +208,12 @@ function toKeyHash(entry: string, me: string): string {
   return hash;
 }
 
-async function create(quotaAda: string, roundMinutes: string, members: string[]): Promise<void> {
+async function create(
+  quotaAda: string,
+  depositQuotas: string,
+  roundMinutes: string,
+  members: string[],
+): Promise<void> {
   const { kixikila, provider, wallet } = await connect();
   const address = await wallet.getChangeAddress();
   if (await topupOnDevnet(provider, address, "10000")) console.log("Funded from the devnet faucet.");
@@ -212,6 +222,7 @@ async function create(quotaAda: string, roundMinutes: string, members: string[])
   const { built, groupId } = await kixikila.create({
     members: members.map((m) => toKeyHash(m, me)),
     contribution: BigInt(quotaAda) * ADA,
+    deposit: BigInt(depositQuotas) * BigInt(quotaAda) * ADA,
     start,
     roundLength: Number(roundMinutes) * 60_000,
   });
@@ -231,11 +242,12 @@ async function findOrFail(groupId: string) {
 async function pay(groupId: string): Promise<void> {
   const { kixikila, provider, wallet, group } = await findOrFail(groupId);
   const address = await wallet.getChangeAddress();
-  const built = await kixikila.contribute(group, deserializeAddress(address).pubKeyHash);
+  const me = deserializeAddress(address).pubKeyHash;
+  const built = await kixikila.contribute(group, me);
   await built.sign();
   await built.submit();
   await waitForTx(provider, built.txHash, address);
-  console.log(`Paid ${ada(group.state.contribution)}: ${built.txHash}`);
+  console.log(`Paid ${ada(amountDue(group.state, me))}: ${built.txHash}`);
 }
 
 async function payout(groupId: string): Promise<void> {
@@ -243,8 +255,8 @@ async function payout(groupId: string): Promise<void> {
   const now = await chainTime(provider);
   const to = beneficiary(group.state);
   const env = requireEnv();
-  const address = serializeAddressObj(pubKeyAddress(to), env.networkId);
-  const built = await kixikila.payout(group, address, now);
+  const addressOf = (keyHash: string) => serializeAddressObj(pubKeyAddress(keyHash), env.networkId);
+  const built = await kixikila.payout(group, now, addressOf);
   await built.sign();
   await built.submit();
   await waitForTx(provider, built.txHash);
@@ -273,8 +285,12 @@ async function main(): Promise<void> {
     case "groups":
       return groups();
     case "create":
-      if (args.length < 4) throw new Error("usage: create <quotaAda> <roundMinutes> <member> <member>...  (member: address, key hash or me)");
-      return create(args[0]!, args[1]!, args.slice(2));
+      if (args.length < 5) {
+        throw new Error(
+          "usage: create <quotaAda> <depositQuotas> <roundMinutes> <member> <member>...  (member: address, key hash or me)",
+        );
+      }
+      return create(args[0]!, args[1]!, args[2]!, args.slice(3));
     case "pay":
       if (!args[0]) throw new Error("usage: pay <groupId>");
       return pay(args[0]);

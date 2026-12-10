@@ -53,7 +53,11 @@
           <div class="row">
             <label>
               Quota per round (ADA)
-              <input name="quota" type="number" min="1" step="1" value="10" required />
+              <input name="quota" type="number" min="2" step="1" value="10" required />
+            </label>
+            <label>
+              Deposit (in quotas)
+              <input name="deposit" type="number" min="0" step="1" value="1" required />
             </label>
             <label>
               Round length
@@ -66,6 +70,13 @@
               </select>
             </label>
           </div>
+          <p class="muted small">
+            Each member locks the deposit with their first payment. When someone misses a round,
+            one quota comes out of their deposit into the pot, so the member whose turn it is still
+            gets the full amount; what is left comes back when the group closes. A deposit of one
+            quota less than the number of members makes the group safe even if someone stops paying
+            right after taking the pot.
+          </p>
           <p class="muted small">
             The group opens now. Creating it locks a 3 ADA reserve (the minimum a script UTxO
             holds). Whoever submits the last payout, which closes the group, receives it as a small

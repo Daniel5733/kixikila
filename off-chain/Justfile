@@ -56,9 +56,10 @@ unpause: _install
 groups: _install
     npx tsx src/cli.ts groups
 
-# Create a group. Members: addresses, payment key hashes or `me`, in payout order.
-create quota_ada round_minutes +members: _install
-    npx tsx src/cli.ts create {{quota_ada}} {{round_minutes}} {{members}}
+# Create a group: quota in ADA, deposit in quotas (0 = none), round in minutes,
+# then the members (addresses, payment key hashes or `me`) in payout order.
+create quota_ada deposit_quotas round_minutes +members: _install
+    npx tsx src/cli.ts create {{quota_ada}} {{deposit_quotas}} {{round_minutes}} {{members}}
 
 # Pay this round's quota into a group (your wallet must be a member).
 pay group: _install

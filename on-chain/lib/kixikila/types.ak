@@ -18,6 +18,10 @@ pub type GroupDatum {
   members: List<VerificationKeyHash>,
   /// Lovelace each member pays per round.
   contribution: Int,
+  /// Lovelace each member locks with their first contribution, a whole number
+  /// of contributions (possibly zero). It covers the member's missed payments
+  /// and what is left goes back to them when the group closes.
+  deposit: Int,
   /// POSIX time (ms) when round 0 opens.
   start: Int,
   /// Length of each round (ms). Round `r` ends at `start + (r + 1) * round_length`.
@@ -28,7 +32,14 @@ pub type GroupDatum {
   paid: List<VerificationKeyHash>,
   /// Every missed payment: (member, round), most recent first.
   missed: Pairs<VerificationKeyHash, Int>,
+  /// What is left of each member's deposit, for every member who has paid at
+  /// least once, most recent first.
+  deposits: Pairs<VerificationKeyHash, Int>,
 }
+
+/// The smallest contribution a group accepts (lovelace). Every amount the pool
+/// pays out is a multiple of it, so each payout output holds enough ADA.
+pub const min_contribution: Int = 2_000_000
 
 /// Redeemer of the `group` minting policy.
 pub type GroupAction {

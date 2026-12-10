@@ -10,11 +10,12 @@ import { resolveNetwork, waitForTx, waitUntil } from "./node.js";
 import { chainTime, launchSettings, ProtocolSettings } from "./settings.js";
 
 // End-to-end test of a whole Kixikila group on a local Yaci devnet: three
-// members, three rounds.
-//   round 0: everyone pays, the pot is paid out early to Ana;
-//   round 1: Bento does not pay; after the deadline the pot of the other two
-//            goes to Bento and his missed payment is recorded;
-//   round 2: everyone pays, Carla gets the pot and the group token is burned.
+// members, three rounds, a deposit of one contribution each.
+//   round 0: everyone pays (with the deposit), the pot is paid out early to Ana;
+//   round 1: Carla does not pay; after the deadline her deposit covers her
+//            quota, Bento gets the full pot and her miss is recorded;
+//   round 2: everyone pays, Carla gets the pot, Ana and Bento get their
+//            deposits back and the group token is burned.
 // Gated like the scaffold's integration test: it runs only with a devnet
 // (INDEXER_URL) and a built blueprint.
 
@@ -27,6 +28,7 @@ const adminUrl = (process.env.YACI_ADMIN_URL ?? "http://localhost:10000").trim()
 const canRun = indexerUrl !== "" && hasBundledBlueprint();
 
 const QUOTA = 10_000_000n;
+const DEPOSIT = QUOTA;
 const RESERVE = 3_000_000n;
 const ROUND_MS = 180_000;
 
@@ -132,11 +134,13 @@ async function balance(provider: YaciProvider, address: string): Promise<bigint>
     const k = { ana: as(ana), bento: as(bento), carla: as(carla) };
     expect(k.bento.poolAddress).toBe(k.ana.poolAddress);
 
-    // Create. Round boundaries are whole seconds, like devnet slots.
+    // Create, with a deposit of one contribution per member. Round boundaries
+    // are whole seconds, like devnet slots.
     const start = Math.ceil((await chainTime(provider)) / 1000) * 1000;
     const created = await k.ana.create({
       members: [ana.keyHash, bento.keyHash, carla.keyHash],
       contribution: QUOTA,
+      deposit: DEPOSIT,
       start,
       roundLength: ROUND_MS,
       reserve: RESERVE,
@@ -150,55 +154,65 @@ async function balance(provider: YaciProvider, address: string): Promise<bigint>
     };
     let g = await current();
     expect(g.state.round).toBe(0);
+    expect(g.state.deposit).toBe(DEPOSIT);
     expect((await k.bento.listGroups()).map((x) => x.state.groupId)).toContain(groupId);
 
+    const members = [ana, bento, carla];
+    const addressOf = (keyHash: string) => members.find((m) => m.keyHash === keyHash)!.address;
     const pay = async (member: typeof ana, client: Kixikila) => {
       await send(provider, await client.contribute(await current(), member.keyHash));
     };
+    const payout = async (client: Kixikila) => {
+      await send(provider, await client.payout(await current(), await chainTime(provider), addressOf));
+    };
 
-    // Round 0: everyone pays, payout before the deadline.
+    // Round 0: everyone pays the quota plus the deposit; paid out early to Ana.
     await pay(ana, k.ana);
+    await expect(pay(ana, k.ana)).rejects.toThrow();
     await pay(bento, k.bento);
     await pay(carla, k.carla);
     g = await current();
-    expect(g.state.paid).toHaveLength(3);
-    expect(lovelace(g)).toBe(RESERVE + 3n * QUOTA);
-    // A member cannot pay twice in a round (the validator rejects it).
-    await expect(k.ana.contribute(g, ana.keyHash)).rejects.toThrow();
-
+    expect(lovelace(g)).toBe(RESERVE + 3n * QUOTA + 3n * DEPOSIT);
     const anaBefore = await balance(provider, ana.address);
-    // Bento submits the payout; Ana, the beneficiary, receives the pot.
-    await send(provider, await k.bento.payout(g, ana.address, await chainTime(provider)));
+    await payout(k.bento);
     expect((await balance(provider, ana.address)) - anaBefore).toBe(3n * QUOTA);
     g = await current();
     expect(g.state.round).toBe(1);
-    expect(lovelace(g)).toBe(RESERVE);
+    expect(lovelace(g)).toBe(RESERVE + 3n * DEPOSIT);
 
-    // Round 1: Bento does not pay.
+    // Round 1: the deposit is not asked again; Carla does not pay.
     await pay(ana, k.ana);
-    await pay(carla, k.carla);
+    await pay(bento, k.bento);
     g = await current();
+    expect(lovelace(g)).toBe(RESERVE + 3n * DEPOSIT + 2n * QUOTA);
     // Not due yet: the client refuses before building.
-    await expect(k.ana.payout(g, bento.address, await chainTime(provider))).rejects.toThrow();
+    await expect(k.ana.payout(g, await chainTime(provider), addressOf)).rejects.toThrow();
     await waitUntil(provider, deadline(g.state) + 1000);
     // Too late to pay this round: the payment can only be valid before the
     // deadline, so the ledger refuses it now (the script itself never runs).
-    const late = await k.bento.contribute(g, bento.keyHash);
+    const late = await k.carla.contribute(g, carla.keyHash);
     await late.sign();
     await expect(late.submit()).rejects.toThrow();
-    await send(provider, await k.carla.payout(g, bento.address, await chainTime(provider)));
+    // Carla's deposit covers her quota: Bento gets the full pot.
+    const bentoBefore = await balance(provider, bento.address);
+    await payout(k.ana);
+    expect((await balance(provider, bento.address)) - bentoBefore).toBe(3n * QUOTA);
     g = await current();
     expect(g.state.round).toBe(2);
-    expect(g.state.missed).toEqual([{ member: bento.keyHash, round: 1 }]);
-    expect(lovelace(g)).toBe(RESERVE);
+    expect(g.state.missed).toEqual([{ member: carla.keyHash, round: 1 }]);
+    expect(g.state.deposits.find((d) => d.member === carla.keyHash)?.left).toBe(0n);
+    expect(lovelace(g)).toBe(RESERVE + 2n * DEPOSIT);
 
-    // Round 2, the last: everyone pays, Carla gets the pot, the group closes.
+    // Round 2, the last: everyone pays; Carla gets the pot, Ana and Bento their
+    // deposits back, and the group token is burned.
     await pay(ana, k.ana);
     await pay(bento, k.bento);
     await pay(carla, k.carla);
     const carlaBefore = await balance(provider, carla.address);
-    await send(provider, await k.ana.payout(await current(), carla.address, await chainTime(provider)));
+    const anaBeforeClose = await balance(provider, ana.address);
+    await payout(k.bento);
     expect((await balance(provider, carla.address)) - carlaBefore).toBe(3n * QUOTA);
+    expect((await balance(provider, ana.address)) - anaBeforeClose).toBe(DEPOSIT);
     expect(await k.ana.findGroup(groupId)).toBeUndefined();
   }, 1_200_000);
 });
