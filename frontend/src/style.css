@@ -115,3 +115,16 @@ code { font-family: ui-monospace, "Cascadia Code", Menlo, monospace; font-size: 
 
 footer { padding-top: 12px; padding-bottom: 40px; color: var(--muted); font-size: 0.85rem; }
 footer a { color: var(--blue); }
+
+.history-box { margin-top: 0.75rem; border-top: 1px solid var(--line, #e5e7eb); padding-top: 0.75rem; }
+.history { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.5rem; font-size: 0.85rem; }
+.history li { display: grid; grid-template-columns: 9.5rem 1fr auto; gap: 0.75rem; align-items: baseline; }
+.history time { color: var(--muted); font-variant-numeric: tabular-nums; }
+.history a { font-family: ui-monospace, monospace; font-size: 0.75rem; }
+@media (max-width: 640px) {
+  .history li { grid-template-columns: 1fr; gap: 0.1rem; }
+}
+
+.lookup { display: flex; gap: 0.75rem; align-items: end; flex-wrap: wrap; margin-top: 1rem; }
+.lookup label { flex: 1 1 22rem; }
+.lookup input { width: 100%; font-family: ui-monospace, monospace; }

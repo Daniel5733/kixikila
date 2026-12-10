@@ -58,24 +58,37 @@ The full protocol, with every rule, transaction and invariant, is in
 
 | | |
 |---|---|
-| Pool script hash | `0112a5c89c4df84606ccfa6b592cf3984a89b5c549b5b920c94855a8` |
-| Pool address | [`addr_test1wqq39fwgn3xls3sxenaxkkfv7wvy4zd4c4ymtwfqe9y9t2qahj0x9`](https://preprod.cardanoscan.io/address/addr_test1wqq39fwgn3xls3sxenaxkkfv7wvy4zd4c4ymtwfqe9y9t2qahj0x9) |
+| Pool script hash | `3bd278a6921132158bcc0bead56cb674e58faff2d148955406a405ea` |
+| Pool address | [`addr_test1wqaay79xjggny9vtes9744tvke6wtra07tg53925q6jqt6s4s8wxg`](https://preprod.cardanoscan.io/address/addr_test1wqaay79xjggny9vtes9744tvke6wtra07tg53925q6jqt6s4s8wxg) |
 | Settings policy id | `59fd9a1725c0d6332d78f5a6251e0032a3f3b61abdfd0836dba1ab4f` |
 | Settings address | `addr_test1wpvlmxshyhqdvved0r66vfg7qqe28uakr27l6zpkmws6kncuhczdw` |
+| Settings launch | [`efb93347…e9dd`](https://preprod.cardanoscan.io/transaction/efb93347892b32793947a2078770d75fbcc059fcb9fc75cef52fd78767c6e9dd) |
 
 Each group has its own group policy id (one-shot, from its seed UTxO), so there
 is no single minting policy to list.
 
-A full group lifecycle on preprod (two members, 10-minute rounds; the second
-member never pays):
+A full group lifecycle on preprod: members A and B, 10 ADA quota, a deposit of
+one quota, 10-minute rounds. A skips round 2, and A's deposit pays B's pot.
 
 | Step | Transaction |
 |---|---|
-| Launch Settings (unpaused) | [`efb93347…e9dd`](https://preprod.cardanoscan.io/transaction/efb93347892b32793947a2078770d75fbcc059fcb9fc75cef52fd78767c6e9dd) |
-| Create the group (mint token, lock 3 ADA reserve) | [`7d42fe86…3917`](https://preprod.cardanoscan.io/transaction/7d42fe868064ba6818d113ee070636f0af1a447c57b1deb80d0c9c8ab1033917) |
-| Member 1 pays 10 ADA | [`fc4a2775…64f3`](https://preprod.cardanoscan.io/transaction/fc4a277529e927f9c8ca85ef48ec2ce049f0bf51be99c7a8fa158dc4ac2964f3) |
-| Round 1 payout after the deadline: 10 ADA to member 1, member 2's miss recorded | [`65a9d4d2…18b1`](https://preprod.cardanoscan.io/transaction/65a9d4d2e75c5e155fde1015419a72e1ab56db67ed78d3bb35de179517d118b1) |
-| Round 2 payout (empty pot), token burned, group closed | [`3ee35732…0ee1`](https://preprod.cardanoscan.io/transaction/3ee35732191cc36efbf221ca438a8ca48f26f74f8b06acfe7dd1fdfafec60ee1) |
+| Create the group (mint token, lock 3 ADA reserve) | [`d8ed0511…3a40`](https://preprod.cardanoscan.io/transaction/d8ed051112250d4d95b5e0cbd3016dd1f53d996c06734744df498a5bee8e3a40) |
+| Round 1: A pays 20 ADA (quota + deposit) | [`9e601900…8596`](https://preprod.cardanoscan.io/transaction/9e6019009ab6c96d11d9dff7b7fa0353183b90a85fe46322c80c0f7111f48596) |
+| Round 1: B pays 20 ADA (quota + deposit) | [`e6332640…36e5`](https://preprod.cardanoscan.io/transaction/e6332640a9ebd0751a7334dbd8f09d1f123f2e0df269f90cec88ef092b6236e5) |
+| Round 1 payout, early (everyone paid): 20 ADA to A | [`7941ea75…f559`](https://preprod.cardanoscan.io/transaction/7941ea758de6345dc786d8592887991113445bd7167854abe822aef2cfa5f559) |
+| Round 2: only B pays, 10 ADA (no second deposit) | [`a4245f7e…5db6`](https://preprod.cardanoscan.io/transaction/a4245f7e2e7a02bed64d124d264cff6fed6ae7ef9e00aa89571d7e03a3285db6) |
+| Round 2 payout after the deadline, closing the group: B gets 30 ADA (B's quota, A's quota taken from A's deposit, B's own deposit back), A's miss recorded, token burned | [`5ef44d81…e9ed`](https://preprod.cardanoscan.io/transaction/5ef44d81a591a285a98b3e50e4889863615a2175a00547a4a07c67786447e9ed) |
+
+The web app reads the same story from the chain: [this group's history](https://kixikila.pages.dev/?group=885477346d6744da01adaef55edbdeb9b3184c62ff40b529c9e87d35).
+Every group card has a **History** button, and any group, closed ones included,
+can be looked up by id. The history is rebuilt from the group token's
+transactions: the datum each one leaves behind, compared with the one before,
+says who paid, what was paid out, which misses the deposits covered and which
+deposits went back (`historyEvent` in `off-chain/src/kixikila.ts`).
+
+An earlier version without deposits ran a group on its own pool
+(`0112a5c8…55a8`); its five transactions, from create to close, start at
+[`7d42fe86…3917`](https://preprod.cardanoscan.io/transaction/7d42fe868064ba6818d113ee070636f0af1a447c57b1deb80d0c9c8ab1033917).
 
 ## Quick start
 
@@ -190,6 +203,13 @@ What we hit building this in three days, as a first-time Cardano team:
    object form fails with `Cannot convert undefined to a BigInt`.
 7. **Aiken stdlib v4** renamed `Value` to `Assets`; several examples online
    still use `Value`.
+8. **Yaci Store reports the wrong `data_hash` for inline datums with maps.**
+   It hashes a re-encoding with the map keys sorted, not the bytes on chain,
+   so for a datum whose map is not already sorted, `data_hash` does not match
+   `inline_datum` and Mesh refuses to spend the UTxO ("its dataHash … is not
+   the hash of its plutusData"). It looked like a flaky end-to-end test (it
+   depends on the random wallet keys) until we compared the hashes. We
+   recompute the hash from the inline datum bytes when reading a group UTxO.
 
 ## License
 

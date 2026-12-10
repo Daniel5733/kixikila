@@ -41,6 +41,14 @@
           <button id="refresh" class="ghost" type="button">Refresh</button>
         </div>
         <div id="groups" class="groups"><p class="muted">Loading…</p></div>
+        <form id="lookup" class="lookup">
+          <label>
+            Any group's history, closed ones included
+            <input name="group" required pattern="[0-9a-fA-F]{56}" placeholder="Group id (56 hex characters)" />
+          </label>
+          <button type="submit" class="ghost">Show history</button>
+        </form>
+        <div id="lookup-result" class="history-box" hidden></div>
       </section>
 
       <section>

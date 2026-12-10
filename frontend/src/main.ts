@@ -12,6 +12,12 @@ import {
   amountDue,
   beneficiary,
   deadline,
+  GROUP_TOKEN_HEX,
+  groupStateFromJson,
+  type PlutusJson,
+  type GroupState,
+  historyEvent,
+  type HistoryEvent,
   type Group,
   isDue,
   Kixikila,
@@ -43,6 +49,8 @@ const ADA = 1_000_000n;
 const ada = (lovelace: bigint) =>
   (Number(lovelace) / Number(ADA)).toLocaleString("en", { maximumFractionDigits: 6 });
 const short = (hash: string) => `${hash.slice(0, 6)}…${hash.slice(-4)}`;
+/** A member as shown: "you" for the connected wallet, else a short key hash. */
+const who = (k: string) => (me?.keyHash === k ? "you" : short(k));
 const networkId = () => (deployment?.network === "mainnet" ? 1 : 0);
 
 function escape(s: string): string {
@@ -182,7 +190,6 @@ function countdown(ms: number): string {
 
 function groupCard(g: Group, now: number): string {
   const s = g.state;
-  const who = (k: string) => (me?.keyHash === k ? "you" : short(k));
   const turn = beneficiary(s);
   const due = isDue(s, now);
   const end = deadline(s);
@@ -244,11 +251,124 @@ function groupCard(g: Group, now: number): string {
         </div>
       </header>
       <ol class="members">${rows}</ol>
-      ${actions.length ? `<div class="actions">${actions.join("")}</div>` : ""}
+      <div class="actions">${actions.join("")}<button data-act="history" data-id="${s.groupId}" class="ghost">History</button></div>
+      <div class="history-box" data-history="${s.groupId}" hidden></div>
     </article>`;
 }
 
 let groups: Group[] = [];
+
+/** Koios, through the same-origin proxy. */
+async function koios<T>(path: string, body?: unknown): Promise<T> {
+  const res = await fetch(`${location.origin}/koios/${deployment!.network}/${path}`, {
+    method: body === undefined ? "GET" : "POST",
+    headers: body === undefined ? {} : { "content-type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error(`Koios ${path}: HTTP ${res.status}`);
+  return (await res.json()) as T;
+}
+
+type KoiosOutput = {
+  inline_datum?: { value: PlutusJson } | null;
+  asset_list?: { policy_id: string; asset_name: string }[] | null;
+};
+
+/**
+ * Every transaction of a group, oldest first, with what it did: the group
+ * token's transactions, and the group state each one left behind.
+ */
+async function groupHistory(groupId: string): Promise<{ tx: string; time: number; event: HistoryEvent }[]> {
+  const txs = await koios<{ tx_hash: string; block_time: number }[]>(
+    `asset_txs?_asset_policy=${groupId}&_asset_name=${GROUP_TOKEN_HEX}&_history=true`,
+  );
+  txs.sort((a, b) => a.block_time - b.block_time);
+  // tx_info, not tx_utxos: only tx_info carries the inline datums.
+  const utxos = await koios<{ tx_hash: string; outputs: KoiosOutput[] }[]>("tx_info", {
+    _tx_hashes: txs.map((t) => t.tx_hash),
+    _inputs: false,
+    _metadata: false,
+    _assets: true,
+    _withdrawals: false,
+    _certs: false,
+    _scripts: true,
+    _bytecode: false,
+  });
+  const stateAfter = (tx: string): GroupState | null => {
+    const outputs = utxos.find((u) => u.tx_hash === tx)?.outputs ?? [];
+    const out = outputs.find((o) =>
+      (o.asset_list ?? []).some((a) => a.policy_id === groupId && a.asset_name === GROUP_TOKEN_HEX),
+    );
+    if (!out?.inline_datum) return null;
+    try {
+      return groupStateFromJson(out.inline_datum.value);
+    } catch {
+      return null;
+    }
+  };
+  let before: GroupState | null = null;
+  return txs.map((t) => {
+    const after = stateAfter(t.tx_hash);
+    const event = historyEvent(before, after);
+    before = after;
+    return { tx: t.tx_hash, time: t.block_time * 1000, event };
+  });
+}
+
+function describeEvent(e: HistoryEvent): string {
+  switch (e.kind) {
+    case "created":
+      return `Group created: ${e.state.members.length} members, ${ada(e.state.contribution)} ADA per round${
+        e.state.deposit > 0n ? `, ${ada(e.state.deposit)} ADA deposit` : ""
+      }`;
+    case "paid":
+      return `<code>${who(e.member)}</code> paid ${ada(e.lovelace)} ADA in round ${e.round + 1}${
+        e.withDeposit ? " (quota + deposit)" : ""
+      }`;
+    case "payout": {
+      const missed = e.missed.length
+        ? ` · missed: ${e.missed.map((m) => `<code>${who(m)}</code>`).join(", ")}${
+            e.covered > 0n ? ` (${ada(e.covered)} ADA covered by deposits)` : ""
+          }`
+        : "";
+      const refunds = e.closed
+        ? e.payouts
+            .filter((p) => p.member !== e.to)
+            .map((p) => ` · <code>${who(p.member)}</code> got ${ada(p.lovelace)} ADA of deposit back`)
+            .join("")
+        : "";
+      const total = e.payouts.find((p) => p.member === e.to)?.lovelace ?? 0n;
+      const ownDeposit = total > e.lovelace ? ` (pot ${ada(e.lovelace)} + ${ada(total - e.lovelace)} of their deposit back)` : "";
+      return `Round ${e.round + 1} paid out: ${ada(total)} ADA to <code>${who(e.to)}</code>${ownDeposit}${missed}${refunds}${
+        e.closed ? " · group closed" : ""
+      }`;
+    }
+    default:
+      return "Unrecognised transaction";
+  }
+}
+
+async function showHistory(groupId: string, target: HTMLElement) {
+  if (!target.hidden) {
+    target.hidden = true;
+    return;
+  }
+  target.hidden = false;
+  target.innerHTML = `<p class="muted small">Reading the chain…</p>`;
+  try {
+    const items = await groupHistory(groupId);
+    target.innerHTML = items.length
+      ? `<ol class="history">${items
+          .map(
+            (i) =>
+              `<li><time>${new Date(i.time).toLocaleString()}</time><span>${describeEvent(i.event)}</span><a href="${deployment!.explorer}${i.tx}" target="_blank" rel="noopener">${short(i.tx)}</a></li>`,
+          )
+          .join("")}</ol>`
+      : `<p class="muted small">No transactions found yet.</p>`;
+  } catch (e) {
+    target.innerHTML = `<p class="error small">Could not read the history: ${escape(errorText(e))}</p>`;
+  }
+}
 
 async function renderGroups() {
   if (!deployment) return;
@@ -270,10 +390,15 @@ async function renderGroups() {
     : `<p class="muted">No open groups yet. Start one below.</p>`;
   groupsEl.querySelectorAll<HTMLButtonElement>("button[data-act]").forEach((b) => {
     const g = groups.find((x) => x.state.groupId === b.dataset.id)!;
-    b.onclick = () =>
-      b.dataset.act === "pay"
+    b.onclick = () => {
+      if (b.dataset.act === "history") {
+        const box = groupsEl.querySelector<HTMLElement>(`[data-history="${g.state.groupId}"]`)!;
+        return void showHistory(g.state.groupId, box);
+      }
+      return b.dataset.act === "pay"
         ? run("Pay quota", () => client().contribute(g, me!.keyHash))
         : run("Pay out", () => client().payout(g, Date.now(), addressOf));
+    };
   });
 }
 
@@ -316,6 +441,16 @@ createForm.onsubmit = (ev) => {
 
 $("refresh").onclick = () => void renderGroups();
 
+const lookupForm = $<HTMLFormElement>("lookup");
+lookupForm.onsubmit = (ev) => {
+  ev.preventDefault();
+  const id = String(new FormData(lookupForm).get("group")).trim().toLowerCase();
+  const box = $("lookup-result");
+  box.hidden = true;
+  history.replaceState(null, "", `?group=${id}`);
+  void showHistory(id, box);
+};
+
 // --- start -------------------------------------------------------------------
 
 async function main() {
@@ -336,6 +471,11 @@ async function main() {
   }
   // Koios through the same-origin proxy (functions/koios; the Vite proxy in dev).
   provider = new KoiosProvider(`${location.origin}/koios/${deployment.network}`);
+  const linked = new URLSearchParams(location.search).get("group");
+  if (linked && /^[0-9a-f]{56}$/i.test(linked)) {
+    (lookupForm.elements.namedItem("group") as HTMLInputElement).value = linked;
+    void showHistory(linked.toLowerCase(), $("lookup-result"));
+  }
   await renderWallet();
   await renderGroups();
   setInterval(() => void renderGroups(), 60_000);

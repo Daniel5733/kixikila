@@ -1,4 +1,4 @@
-import { serializeData } from "@meshsdk/core";
+import { deserializeDatum, serializeData } from "@meshsdk/core";
 import { describe, expect, it } from "vitest";
 
 import { hasBundledBlueprint, type SettingsRef } from "./contract.js";
@@ -10,6 +10,9 @@ import {
   deadline,
   groupDatum,
   type GroupState,
+  groupStateFromJson,
+  historyEvent,
+  type PlutusJson,
   isDue,
   Kixikila,
   nextState,
@@ -157,6 +160,45 @@ describe("Kixikila state", () => {
       { member: BENTO, lovelace: Q },
       { member: ANA, lovelace: Q },
     ]);
+  });
+
+  it("reads what each transaction did from the states around it", () => {
+    const s0 = { ...state, deposit: Q };
+    expect(historyEvent(null, s0)).toEqual({ kind: "created", state: s0 });
+    const s1 = { ...s0, paid: [ANA], deposits: [{ member: ANA, left: Q }] };
+    expect(historyEvent(s0, s1)).toEqual({
+      kind: "paid",
+      member: ANA,
+      lovelace: 2n * Q,
+      round: 0,
+      withDeposit: true,
+    });
+    // Round 0 paid out after the deadline: Bento and Carla never paid, so
+    // they have no deposit to take from.
+    expect(historyEvent(s1, nextState(s1))).toMatchObject({
+      kind: "payout",
+      round: 0,
+      to: ANA,
+      lovelace: Q,
+      missed: [BENTO, CARLA],
+      covered: 0n,
+      closed: false,
+    });
+    const last = { ...s1, round: 2, paid: [CARLA] };
+    expect(historyEvent(last, null)).toMatchObject({
+      kind: "payout",
+      to: CARLA,
+      closed: true,
+      // Carla's quota, plus Ana's quota taken from her deposit (which is then empty).
+      payouts: [{ member: CARLA, lovelace: 2n * Q }],
+    });
+    expect(historyEvent(s1, s1)).toEqual({ kind: "unknown" });
+  });
+
+  it("decodes the JSON form of the datum (as Koios serves it)", () => {
+    const s = { ...state, deposit: Q, deposits: [{ member: ANA, left: Q }] };
+    const json = deserializeDatum<PlutusJson>(serializeData(groupDatum(s), "JSON"));
+    expect(groupStateFromJson(json)).toEqual(s);
   });
 
   it("rejects data that is not a group datum", () => {

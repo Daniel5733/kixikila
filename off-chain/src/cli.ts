@@ -4,7 +4,7 @@ import { dirname } from "node:path";
 import { deserializeAddress, pubKeyAddress, serializeAddressObj } from "@meshsdk/core";
 
 import { hasBundledBlueprint } from "./contract.js";
-import { amountDue, beneficiary, deadline, type Group, isDue, pot } from "./kixikila.js";
+import { amountDue, beneficiary, deadline, type Group, isDue, payouts, pot } from "./kixikila.js";
 import {
   createKixikilaFromEnv,
   createWalletFromEnv,
@@ -31,7 +31,7 @@ import { chainTime, launchSettings, settingsRefFor } from "./settings.js";
 //   npx tsx src/cli.ts deploy                    # settings-init if needed + frontend config
 //   npx tsx src/cli.ts pause | unpause
 //   npx tsx src/cli.ts groups
-//   npx tsx src/cli.ts create <quotaAda> <roundMinutes> <member>...
+//   npx tsx src/cli.ts create <quotaAda> <depositQuotas> <roundMinutes> <member>...
 //   npx tsx src/cli.ts pay <groupId>
 //   npx tsx src/cli.ts payout <groupId>
 
@@ -260,7 +260,8 @@ async function payout(groupId: string): Promise<void> {
   await built.sign();
   await built.submit();
   await waitForTx(provider, built.txHash);
-  console.log(`Paid out ${ada(pot(group.state))} to ${to}: ${built.txHash}`);
+  const paid = payouts(group.state).map((p) => `${ada(p.lovelace)} to ${p.member}`);
+  console.log(`Paid out ${paid.length ? paid.join(", ") : "nothing"} (beneficiary ${to}): ${built.txHash}`);
 }
 
 async function main(): Promise<void> {

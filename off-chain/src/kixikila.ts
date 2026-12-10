@@ -13,6 +13,7 @@ import {
   output,
   outputReference,
   referenceInput,
+  resolveDataHash,
   resolveScriptHash,
   spend,
   stringToHex,
@@ -151,6 +152,57 @@ export function nextState(state: GroupState): GroupState {
   };
 }
 
+/** What one transaction did to a group, read from the states before and after it. */
+export type HistoryEvent =
+  | { kind: "created"; state: GroupState }
+  | { kind: "paid"; member: string; lovelace: bigint; round: number; withDeposit: boolean }
+  | {
+      kind: "payout";
+      round: number;
+      to: string;
+      lovelace: bigint;
+      /** Members who did not pay this round. */
+      missed: string[];
+      /** Lovelace taken from their deposits into the pot. */
+      covered: bigint;
+      /** True when this payout closed the group (last round). */
+      closed: boolean;
+      /** Everything paid out, deposits returned at closing included. */
+      payouts: { member: string; lovelace: bigint }[];
+    }
+  | { kind: "unknown" };
+
+/**
+ * Interpret a group transaction from the group state before it and after it
+ * (`null` where there is no group UTxO: before the creation, after the close).
+ */
+export function historyEvent(before: GroupState | null, after: GroupState | null): HistoryEvent {
+  if (before === null) return after ? { kind: "created", state: after } : { kind: "unknown" };
+  const payout = (closed: boolean): HistoryEvent => ({
+    kind: "payout",
+    round: before.round,
+    to: beneficiary(before),
+    lovelace: pot(before),
+    missed: before.members.filter((m) => !before.paid.includes(m)),
+    covered: coverMissed(before).covered,
+    closed,
+    payouts: payouts(before),
+  });
+  if (after === null) return payout(true);
+  if (after.round === before.round + 1) return payout(false);
+  if (after.round === before.round && after.paid.length === before.paid.length + 1) {
+    const member = after.paid[0]!;
+    return {
+      kind: "paid",
+      member,
+      lovelace: amountDue(before, member),
+      round: before.round,
+      withDeposit: amountDue(before, member) > before.contribution,
+    };
+  }
+  return { kind: "unknown" };
+}
+
 /** The group state as Plutus data (JSON form), field for field with GroupDatum. */
 export function groupDatum(state: GroupState) {
   return conStr0([
@@ -168,7 +220,8 @@ export function groupDatum(state: GroupState) {
   ]);
 }
 
-type PJ = {
+/** Plutus data in JSON form, as Mesh's deserializeDatum and Koios give it. */
+export type PlutusJson = {
   constructor?: number | bigint;
   fields?: PJ[];
   bytes?: string;
@@ -176,10 +229,15 @@ type PJ = {
   list?: PJ[];
   map?: { k: PJ; v: PJ }[];
 };
+type PJ = PlutusJson;
 
 /** Decode a GroupDatum from its CBOR. Throws on anything else. */
 export function decodeGroupDatum(cbor: string): GroupState {
-  const d = deserializeDatum<PJ>(cbor);
+  return groupStateFromJson(deserializeDatum<PJ>(cbor));
+}
+
+/** Decode a GroupDatum from Plutus data in JSON form. Throws on anything else. */
+export function groupStateFromJson(d: PlutusJson): GroupState {
   const f = d.fields ?? [];
   const bytes = (x: PJ | undefined) => {
     if (typeof x?.bytes !== "string") throw new Error("Not a GroupDatum");
@@ -292,7 +350,7 @@ export class Kixikila {
       }
       const unit = state.groupId + GROUP_TOKEN_HEX;
       const hasToken = utxo.output.amount.some((a) => a.unit === unit && a.quantity === "1");
-      if (hasToken && this.isGenuine(state)) groups.push({ state, utxo });
+      if (hasToken && this.isGenuine(state)) groups.push({ state, utxo: withInlineDatumHash(utxo) });
     }
     return groups;
   }
@@ -304,7 +362,7 @@ export class Kixikila {
     const utxo = utxos.find((u) => u.output.plutusData);
     if (!utxo) return undefined;
     const state = decodeGroupDatum(utxo.output.plutusData!);
-    return this.isGenuine(state) ? { state, utxo } : undefined;
+    return this.isGenuine(state) ? { state, utxo: withInlineDatumHash(utxo) } : undefined;
   }
 
   /** Create a group: mint its token and lock the reserve with the initial state. */
@@ -445,6 +503,19 @@ export class Kixikila {
     }
     return this.builder.build(parts, { payer: this.input.wallet });
   }
+}
+
+/**
+ * The UTxO with its data hash taken from its inline datum bytes. Some indexers
+ * (Yaci Store) report the hash of a re-encoded datum, with map keys sorted,
+ * instead of the hash of the bytes on chain; Mesh then refuses to spend the
+ * UTxO. For an inline datum the bytes are what the ledger uses, so the hash
+ * can be recomputed from them.
+ */
+function withInlineDatumHash(utxo: UTxO): UTxO {
+  const data = utxo.output.plutusData;
+  if (!data) return utxo;
+  return { ...utxo, output: { ...utxo.output, dataHash: resolveDataHash(data, "CBOR") } };
 }
 
 function lovelaceOf(utxo: UTxO): string {
