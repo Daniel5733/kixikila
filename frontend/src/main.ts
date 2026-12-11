@@ -25,7 +25,7 @@ import {
 } from "@kixikila/kixikila.js";
 import type { SettingsRef } from "@kixikila/contract.js";
 
-// The deployment the app talks to: written by `just deploy-preprod` to
+// The deployment the app talks to: written by `just deploy` to
 // public/deployment.json (see deployment.example.json).
 type Deployment = {
   network: "preprod" | "preview" | "mainnet";
@@ -462,7 +462,7 @@ async function main() {
   } catch {
     deployment = null;
     notice(
-      "This build has no deployment yet. Run <code>just deploy-preprod</code>, which writes <code>frontend/public/deployment.json</code>.",
+      "This build has no deployment yet. Run <code>just deploy</code>, which writes <code>frontend/public/deployment.json</code>.",
       "error",
     );
     groupsEl.innerHTML = "";

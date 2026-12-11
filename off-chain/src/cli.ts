@@ -54,7 +54,7 @@ async function connect() {
   const env = requireEnv();
   const deployment = loadDeployment();
   if (deployment === null) {
-    throw new Error(`No Settings instance (${DEPLOYMENT_FILE} missing). Run: just deploy-preprod`);
+    throw new Error(`No Settings instance (${DEPLOYMENT_FILE} missing). Run: just deploy`);
   }
   return createKixikilaFromEnv({ env, deployment });
 }
@@ -95,7 +95,7 @@ async function status(): Promise<void> {
   }
   console.log(`Network: ${env.env.network} via ${env.env.provider.kind}`);
   if (loadDeployment() === null) {
-    console.log("No Settings instance yet: run `just deploy-preprod` (or settings-init).");
+    console.log("No Settings instance yet: run `just deploy` (or settings-init).");
     return;
   }
   const { kixikila, settings } = await connect();
